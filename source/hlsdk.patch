@@ -1,0 +1,83 @@
+diff --git a/cl_dll/entity.cpp b/cl_dll/entity.cpp
+index f0d2c86..3466aef 100644
+--- a/cl_dll/entity.cpp
++++ b/cl_dll/entity.cpp
+@@ -7,7 +7,7 @@
+ 
+ // Client side entity management functions
+ 
+-#include <memory.h>
++#include <string.h>
+ 
+ #include "hud.h"
+ #include "cl_util.h"
+diff --git a/cl_dll/hud_redraw.cpp b/cl_dll/hud_redraw.cpp
+index b678848..fb754d7 100644
+--- a/cl_dll/hud_redraw.cpp
++++ b/cl_dll/hud_redraw.cpp
+@@ -161,6 +161,41 @@ int CHud::Redraw( float flTime, int intermission )
+ 
+ 			pList = pList->pNext;
+ 		}
++
++		const char *levelName = gEngfuncs.pfnGetLevelName();
++		if( !intermission && !( m_iHideHUDDisplay & HIDEHUD_ALL ) && levelName && *levelName && IsXashFWGS() )
++		{
++			static const char credit[] = "Author: Somano";
++			const int textHeight = m_scrinfo.iCharHeight;
++			const int textWidth = DrawHudStringLen( credit );
++			const int flagHeight = Q_max( 6, ( textHeight / 2 ) * 2 );
++			const int flagWidth = flagHeight * 3 / 2;
++			const int gap = Q_max( 4, textHeight / 3 );
++			const int width = textWidth + gap + flagWidth;
++			const wrect_t &digits = GetSpriteRect( m_HUD_number_0 );
++			const int digitWidth = digits.right - digits.left;
++			const int left = ScreenWidth / 5 + 4 * digitWidth + 8;
++			const int right = ScreenWidth - 10 * digitWidth - 8;
++			const int baseY = ScreenHeight - m_iFontHeight - m_iFontHeight / 2 + m_iHudNumbersYOffset;
++			int x = ( ScreenWidth - width ) / 2;
++			int y = baseY + Q_max( 0, ( m_iFontHeight - textHeight ) / 2 );
++			if( right - left >= width )
++				x = Q_max( left, Q_min( x, right - width ));
++			else
++				y = baseY - textHeight - 4;
++
++			if( textWidth > 0 && textHeight > 0 && x >= 2 && y >= 2 && x + width + 2 < ScreenWidth )
++			{
++				int r, g, b;
++				UnpackRGB( r, g, b, RGB_YELLOWISH );
++				gEngfuncs.pfnFillRGBABlend( x - 2, y - 1, width + 4, textHeight + 2, 0, 0, 0, 128 );
++				DrawHudString( x, y, x + textWidth + m_scrinfo.charWidths['M'], credit, r, g, b );
++				const int fx = x + textWidth + gap;
++				const int fy = y + ( textHeight - flagHeight ) / 2;
++				gEngfuncs.pfnFillRGBABlend( fx, fy, flagWidth, flagHeight / 2, 0, 87, 183, 255 );
++				gEngfuncs.pfnFillRGBABlend( fx, fy + flagHeight / 2, flagWidth, flagHeight / 2, 255, 215, 0, 255 );
++			}
++		}
+ 	}
+ 
+ 	// are we in demo mode? do we need to draw the logo in the top corner?
+diff --git a/public/build.h b/public/build.h
+index 5f4d861..1258627 100644
+--- a/public/build.h
++++ b/public/build.h
+@@ -98,7 +98,9 @@ Then you can use another oneliner to query all variables:
+ //           PLATFORM DETECTION CODE
+ //
+ //================================================================
+-#if defined _WIN32
++#if XASH_UEFI
++	/* Same compiler ABI as Windows x64, without its system APIs. */
++#elif defined _WIN32
+ 	#define XASH_WIN32 1
+ #elif defined __WATCOMC__ && defined __DOS__
+ 	#define XASH_DOS4GW 1
+@@ -167,7 +169,7 @@ Then you can use another oneliner to query all variables:
+ //================================================================
+ 
+ #if !defined XASH_ENDIANNESS
+-	#if defined XASH_WIN32 || __LITTLE_ENDIAN__
++	#if defined XASH_WIN32 || XASH_UEFI || __LITTLE_ENDIAN__
+ 		//!!! Probably all WinNT installations runs in little endian
+ 		#define XASH_LITTLE_ENDIAN 1
+ 	#elif __BIG_ENDIAN__

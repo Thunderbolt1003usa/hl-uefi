@@ -1,0 +1,1378 @@
+diff --git a/common/backends.h b/common/backends.h
+index 1003ad4..3dd7bb8 100644
+--- a/common/backends.h
++++ b/common/backends.h
+@@ -22,6 +22,7 @@ GNU General Public License for more details.
+ #define VIDEO_FBDEV   3
+ #define VIDEO_DOS     4
+ #define VIDEO_PS4     5
++#define VIDEO_UEFI    6
+ 
+ // audio backends (XASH_SOUND)
+ #define SOUND_NULL     0
+@@ -36,6 +37,7 @@ GNU General Public License for more details.
+ #define INPUT_PSP     2
+ #define INPUT_EVDEV   3
+ #define INPUT_PS4     4
++#define INPUT_UEFI    5
+ 
+ // timer (XASH_TIMER)
+ #define TIMER_NULL  0 // not used
+@@ -45,6 +47,7 @@ GNU General Public License for more details.
+ #define TIMER_DOS   4
+ #define TIMER_PSP   5
+ #define TIMER_PS4   6
++#define TIMER_UEFI  7
+ 
+ // messageboxes (XASH_MESSAGEBOX)
+ #define MSGBOX_STDERR  0
+diff --git a/common/defaults.h b/common/defaults.h
+index a48e47f..9169305 100644
+--- a/common/defaults.h
++++ b/common/defaults.h
+@@ -30,7 +30,11 @@ SETUP BACKENDS DEFINITIONS
+ // when compiling client, we need to pick video, audio and input implementations
+ //
+ #if !XASH_DEDICATED // when compiling client, we need to pick video, audio and input implementations
+-	#if XASH_SDL // we are building with SDL
++	#if XASH_UEFI
++		#define XASH_VIDEO     VIDEO_UEFI
++		#define XASH_INPUT     INPUT_UEFI
++		#define XASH_NO_TOUCH  1
++	#elif XASH_SDL // we are building with SDL
+ 		#define XASH_VIDEO     VIDEO_SDL
+ 		#define XASH_INPUT     INPUT_SDL
+ 		#define XASH_SOUND     SOUND_SDL
+@@ -79,7 +83,9 @@ SETUP BACKENDS DEFINITIONS
+ // no timer - no xash
+ //
+ #ifndef XASH_TIMER
+-	#if XASH_SDL >= 2
++	#if XASH_UEFI
++		#define XASH_TIMER TIMER_UEFI
++	#elif XASH_SDL >= 2
+ 		#define XASH_TIMER TIMER_SDL
+ 	#elif XASH_WIN32
+ 		#define XASH_TIMER TIMER_WIN32
+@@ -141,7 +147,11 @@ Default build-depended cvar and constant values
+ */
+ 
+ // Platform overrides
+-#if XASH_WIN32
++#if XASH_UEFI
++	#define DEFAULT_MODE_WIDTH    800
++	#define DEFAULT_MODE_HEIGHT   600
++	#define DEFAULT_ALLOWCONSOLE  1
++#elif XASH_WIN32
+ 	// set up windowed by default on Windows to avoid problems with
+ 	// Xbox Game Bar
+ 	#define DEFAULT_FULLSCREEN   "0"
+diff --git a/common/port.h b/common/port.h
+index 9581a61..ae0df88 100644
+--- a/common/port.h
++++ b/common/port.h
+@@ -25,6 +25,9 @@ GNU General Public License for more details.
+ #if XASH_POSIX
+ 	#include <unistd.h>
+ 	#define OS_LIB_PREFIX "lib"
++#elif XASH_UEFI
++	#include <unistd.h>
++	#define OS_LIB_PREFIX ""
+ #endif
+ 
+ #if XASH_APPLE
+diff --git a/common/xash3d_types.h b/common/xash3d_types.h
+index 9b98264..a4a5ff9 100644
+--- a/common/xash3d_types.h
++++ b/common/xash3d_types.h
+@@ -45,12 +45,16 @@ typedef uint32_t poolhandle_t;
+ typedef uint16_t word;
+ typedef uint32_t dword;
+ typedef char     string[MAX_STRING];
++#if XASH_UEFI
++typedef int64_t  fs_offset_t;
++typedef intptr_t fs_size_t;
++#elif XASH_WIN32
+ typedef off_t    fs_offset_t;
+-#if XASH_WIN32
+ typedef int      fs_size_t; // return type of _read, _write funcs
+-#else // !XASH_WIN32
++#else
++typedef off_t    fs_offset_t;
+ typedef ssize_t  fs_size_t;
+-#endif // !XASH_WIN32
++#endif
+ typedef unsigned int uint;
+ typedef void *(*pfnCreateInterface_t)( const char *, int * );
+ 
+@@ -127,7 +131,7 @@ typedef int qboolean;
+ 	#if !defined( offsetof )
+ 		#define offsetof( s, m )   __builtin_offsetof( s, m )
+ 	#endif // !defined( offsetof )
+-#elif defined( _MSC_VER )
++#elif defined( _MSC_VER ) && !XASH_UEFI
+ 	#define EXPORT __declspec( dllexport )
+ #endif
+ 
+diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
+index 86a19cf..4db1a2e 100644
+--- a/engine/client/cl_main.c
++++ b/engine/client/cl_main.c
+@@ -23,7 +23,9 @@ GNU General Public License for more details.
+ #include "library.h"
+ #include "vid_common.h"
+ #include "pm_local.h"
++#if !XASH_UEFI
+ #include "multi_emulator.h"
++#endif
+ 
+ #define CL_CONNECTION_TIMEOUT 15.0f
+ #define CL_CONNECTION_RETRIES 5
+@@ -1176,6 +1178,10 @@ static void CL_GetCDKey( char *protinfo, size_t protinfosize )
+ 
+ static void CL_WriteSteamTicket( sizebuf_t *send )
+ {
++#if XASH_UEFI
++	static const byte noTicket[512] = { 0 };
++	MSG_WriteBytes( send, noTicket, sizeof( noTicket ));
++#else
+ 	string key;
+ 	netadr_t adr = { .type = NA_LOOPBACK, }; // goldsrc servers don't get unique key as xashid isn't sent raw to them
+ 	uint32_t crc;
+@@ -1198,6 +1204,7 @@ static void CL_WriteSteamTicket( sizebuf_t *send )
+ 	// RevEmu2013: pTicket[1] = revHash (low), pTicket[5] = 0x01100001 (high)
+ 	*(uint32_t*)cls.steamid = LittleLong( ((uint32_t*)buf)[1] );
+ 	*(uint32_t*)(cls.steamid + 4) = LittleLong( ((uint32_t*)buf)[5] );
++#endif
+ }
+ 
+ void CL_SendGoldSrcConnectPacket( netadr_t adr, int challenge, const void *ticket, size_t ticketlen )
+diff --git a/engine/client/cl_netgraph.c b/engine/client/cl_netgraph.c
+index fa40bf1..0f1e39f 100644
+--- a/engine/client/cl_netgraph.c
++++ b/engine/client/cl_netgraph.c
+@@ -32,7 +32,11 @@ GNU General Public License for more details.
+ #define NETGRAPH_NET_COLORS		5
+ #define NUM_LATENCY_SAMPLES		8
+ 
++#if XASH_UEFI
++CVAR_DEFINE_AUTO( net_graph, "3", FCVAR_ARCHIVE, "draw network usage graph" );
++#else
+ CVAR_DEFINE_AUTO( net_graph, "0", FCVAR_ARCHIVE, "draw network usage graph" );
++#endif
+ static CVAR_DEFINE_AUTO( net_graphpos, "1", FCVAR_ARCHIVE, "network usage graph position" );
+ static CVAR_DEFINE_AUTO( net_scale, "5", FCVAR_ARCHIVE, "network usage graph scale level" );
+ static CVAR_DEFINE_AUTO( net_graphwidth, "192", FCVAR_ARCHIVE, "network usage graph width" );
+@@ -631,6 +635,9 @@ static void NetGraph_GetScreenPos( wrect_t *rect, int *w, int *x, int *y )
+ 	}
+ 
+ 	*y = rect->bottom + rect->top - NETGRAPH_LERP_HEIGHT - 5;
++#if XASH_UEFI
++	*y -= Q_max( 40, refState.height / 12 ); // leave room for the gameplay HUD
++#endif
+ }
+ 
+ /*
+@@ -648,8 +655,10 @@ void SCR_DrawNetGraph( void )
+ 	kbutton_t *in_graph;
+ 	int   graphtype;
+ 
++#if !XASH_UEFI
+ 	if( !host.allow_console )
+ 		return;
++#endif
+ 
+ 	if( cls.state != ca_active )
+ 		return;
+diff --git a/engine/client/dll_int/ref_common.c b/engine/client/dll_int/ref_common.c
+index 8ea38dc..9f9599c 100644
+--- a/engine/client/dll_int/ref_common.c
++++ b/engine/client/dll_int/ref_common.c
+@@ -32,7 +32,11 @@ ref_globals_t refState =
+ 
+ static const char* r_skyBoxSuffix[SKYBOX_MAX_SIDES] = { "rt", "bk", "lf", "ft", "up", "dn" };
+ 
++#if XASH_UEFI
++CVAR_DEFINE_AUTO( gl_vsync, "0", FCVAR_ARCHIVE, "enable vertical synchronization" );
++#else
+ CVAR_DEFINE_AUTO( gl_vsync, "1", FCVAR_ARCHIVE,  "enable vertical syncronization" );
++#endif
+ CVAR_DEFINE_AUTO( r_showtextures, "0", FCVAR_CHEAT, "show all uploaded textures" );
+ CVAR_DEFINE_AUTO( r_showtextures_zoom, "1.0", FCVAR_ARCHIVE, "r_showtextures atlas preview scale" );
+ CVAR_DEFINE_AUTO( r_adjust_fov, "1", FCVAR_ARCHIVE, "making FOV adjustment for wide-screens" );
+diff --git a/engine/common/host.c b/engine/common/host.c
+index 42ae805..5ae8d6f 100644
+--- a/engine/common/host.c
++++ b/engine/common/host.c
+@@ -74,7 +74,11 @@ static CVAR_DEFINE_AUTO( host_serverstate, "0", FCVAR_READ_ONLY, "displays curre
+ static CVAR_DEFINE_AUTO( host_gameloaded, "0", FCVAR_READ_ONLY, "inidcates a loaded game.dll" );
+ static CVAR_DEFINE_AUTO( host_clientloaded, "0", FCVAR_READ_ONLY, "inidcates a loaded client.dll" );
+ CVAR_DEFINE_AUTO( host_limitlocal, "0", 0, "apply cl_cmdrate and rate to loopback connection" );
++#if XASH_UEFI
++CVAR_DEFINE( host_maxfps, "fps_max", "60", FCVAR_ARCHIVE|FCVAR_FILTERABLE, "host fps upper limit" );
++#else
+ CVAR_DEFINE( host_maxfps, "fps_max", "72", FCVAR_ARCHIVE|FCVAR_FILTERABLE, "host fps upper limit" );
++#endif
+ CVAR_DEFINE_AUTO( fps_override, "0", FCVAR_FILTERABLE, "unlock higher framerate values, not supported" );
+ static CVAR_DEFINE_AUTO( host_framerate, "0", FCVAR_FILTERABLE, "locks frame timing to this value in seconds" );
+ static CVAR_DEFINE( host_sleeptime, "sleeptime", "1", FCVAR_ARCHIVE|FCVAR_FILTERABLE, "milliseconds to sleep for each frame. higher values reduce fps accuracy" );
+diff --git a/engine/common/lib_common.c b/engine/common/lib_common.c
+index 2f820be..74f6c82 100644
+--- a/engine/common/lib_common.c
++++ b/engine/common/lib_common.c
+@@ -40,6 +40,11 @@ void COM_PushLibraryError( const char *error )
+ 
+ void *COM_FunctionFromName_SR( void *hInstance, const char *pName )
+ {
++#if XASH_UEFI
++	void *function = COM_FunctionFromName( hInstance, pName );
++	if( function != NULL )
++		return function;
++#endif
+ #ifdef XASH_ALLOW_SAVERESTORE_OFFSETS
+ 	if( !memcmp( pName, "ofs:", 4 ))
+ 		return (byte*)svgame.dllFuncs.pfnGameInit + Q_atoi( pName + 4 );
+diff --git a/engine/common/net_chan.c b/engine/common/net_chan.c
+index 312039e..3e1b63a 100644
+--- a/engine/common/net_chan.c
++++ b/engine/common/net_chan.c
+@@ -18,7 +18,8 @@ GNU General Public License for more details.
+ #include "xash3d_mathlib.h"
+ #include "net_encode.h"
+ #include "protocol.h"
+-#if !XASH_DEDICATED
++#define XASH_NETCHAN_BZIP2 ( !XASH_DEDICATED && !XASH_UEFI )
++#if XASH_NETCHAN_BZIP2
+ #include <bzlib.h>
+ #endif // !XASH_DEDICATED
+ 
+@@ -110,7 +111,7 @@ static const char *const ns_strings[NS_COUNT] =
+ 	"Server",
+ };
+ 
+-#if !XASH_DEDICATED
++#if XASH_NETCHAN_BZIP2
+ void bz_internal_error( int errcode );
+ void bz_internal_error( int errcode )
+ {
+@@ -652,7 +653,7 @@ static void Netchan_CreateFragments_( netchan_t *chan, sizebuf_t *msg )
+ 
+ 	if( chan->use_bz2 && memcmp( MSG_GetData( msg ), "BZ2", 4 ))
+ 	{
+-#if !XASH_DEDICATED
++#if XASH_NETCHAN_BZIP2
+ 		byte pbOut[0x10000];
+ 		uint uSourceSize = MSG_GetNumBytesWritten( msg );
+ 		uint uCompressedSize = MSG_GetNumBytesWritten( msg ) - 4;
+@@ -830,7 +831,7 @@ void Netchan_CreateFileFragmentsFromBuffer( netchan_t *chan, const char *filenam
+ 
+ 	if( chan->gs_netchan )
+ 	{
+-#if !XASH_DEDICATED
++#if XASH_NETCHAN_BZIP2
+ 		uint uCompressedSize = size + 600;
+ 		byte *pbOut = Mem_Malloc( net_mempool, uCompressedSize );
+ 		if( BZ2_bzBuffToBuffCompress( pbOut, &uCompressedSize, pbuf, size, 9, 0, 30 ) == BZ_OK && uCompressedSize < size )
+@@ -975,7 +976,7 @@ int Netchan_CreateFileFragments( netchan_t *chan, const char *filename )
+ 		uncompressed = FS_LoadFile( filename, &filesize, false );
+ 		if( chan->gs_netchan )
+ 		{
+-#if !XASH_DEDICATED
++#if XASH_NETCHAN_BZIP2
+ 			compressed = Mem_Malloc( net_mempool, filesize + 600 );
+ 			uCompressedSize = filesize + 600;
+ 			if( BZ2_bzBuffToBuffCompress( compressed, &uCompressedSize, uncompressed, filesize, 9, 0, 30 ) == BZ_OK && uCompressedSize < filesize )
+@@ -1150,7 +1151,7 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
+ 
+ 	if( chan->use_bz2 && size >= 4 && !memcmp( MSG_GetData( msg ), "BZ2", 4 ))
+ 	{
+-#if !XASH_DEDICATED
++#if XASH_NETCHAN_BZIP2
+ 		byte buf[0x10000];
+ 		uint uDecompressedLen = sizeof( buf );
+ 		int bz2_err = BZ2_bzBuffToBuffDecompress( buf, &uDecompressedLen, MSG_GetData( msg ) + 4, size - 4, 1, 0 );
+@@ -1301,7 +1302,7 @@ qboolean Netchan_CopyFileFragments( netchan_t *chan, sizebuf_t *msg )
+ 
+ 	if( chan->gs_netchan && chan->use_bz2 && !Q_stricmp( compressor, "bz2" ))
+ 	{
+-#if !XASH_DEDICATED
++#if XASH_NETCHAN_BZIP2
+ 		if( uncompressedSize == 0 || uncompressedSize > MAX_NETCHAN_DECOMPRESSED_SIZE )
+ 		{
+ 			Con_Printf( S_ERROR "BZ2 fragment uncompressed size out of range: %u for %s\n", uncompressedSize, filename );
+diff --git a/engine/common/soundlib/snd_utils.c b/engine/common/soundlib/snd_utils.c
+index 19a74e2..0e9f1b4 100644
+--- a/engine/common/soundlib/snd_utils.c
++++ b/engine/common/soundlib/snd_utils.c
+@@ -29,9 +29,11 @@ static const loadwavfmt_t load_game[] =
+ {
+ #ifndef XASH_DEDICATED
+ { "wav", Sound_LoadWAV },
++#if !XASH_UEFI
+ { "mp3", Sound_LoadMPG },
+ { "ogg", Sound_LoadOggVorbis },
+ { "opus", Sound_LoadOggOpus },
++#endif
+ #else // we only need extensions
+ { "wav" },
+ { "mp3" },
+@@ -51,10 +53,14 @@ static const loadwavfmt_t load_game[] =
+ static const streamfmt_t stream_game[] =
+ {
+ #ifndef XASH_DEDICATED
++#if !XASH_UEFI
+ { "mp3", Stream_OpenMPG, Stream_ReadMPG, Stream_SetPosMPG, Stream_GetPosMPG, Stream_FreeMPG },
++#endif
+ { "wav", Stream_OpenWAV, Stream_ReadWAV, Stream_SetPosWAV, Stream_GetPosWAV, Stream_FreeWAV },
++#if !XASH_UEFI
+ { "ogg", Stream_OpenOggVorbis, Stream_ReadOggVorbis, Stream_SetPosOggVorbis, Stream_GetPosOggVorbis, Stream_FreeOggVorbis },
+ { "opus", Stream_OpenOggOpus, Stream_ReadOggOpus, Stream_SetPosOggOpus, Stream_GetPosOggOpus, Stream_FreeOggOpus },
++#endif
+ #else // we only need extensions
+ { "mp3" },
+ { "wav" },
+diff --git a/engine/common/sys_con.c b/engine/common/sys_con.c
+index 13035cf..ef3ee6b 100644
+--- a/engine/common/sys_con.c
++++ b/engine/common/sys_con.c
+@@ -14,6 +14,9 @@ GNU General Public License for more details.
+ */
+ 
+ #include "common.h"
++#if XASH_UEFI
++#include "firmware_platform.h"
++#endif
+ #if XASH_ANDROID
+ #include <android/log.h>
+ #endif
+@@ -82,6 +85,7 @@ static void Sys_FlushLogfile( void )
+ 
+ void Sys_InitLog( void )
+ {
++#if !XASH_UEFI
+ 	if( Sys_CheckParm( "-log" ))
+ 	{
+ 		if( !Sys_GetParmFromCmdLine( "-log", s_ld.log_path ) || !isalnum((byte)s_ld.log_path[0] ))
+@@ -132,6 +136,7 @@ void Sys_InitLog( void )
+ 		fputs( "================================================================================\n", s_ld.logfile );
+ 		fflush( s_ld.logfile );
+ 	}
++#endif
+ }
+ 
+ void Sys_CloseLog( const char *finalmsg )
+@@ -306,6 +311,11 @@ void Sys_PrintLog( const char *pMsg )
+ 	COM_StripControlChars( clean, pMsg, sizeof( clean ));
+ 	pMsg = clean;
+ 
++	char logtime[32] = "";
++#if XASH_UEFI
++	if( !lastchar || lastchar == '\n' )
++		Q_snprintf( logtime, sizeof( logtime ), "[%llu ms] ", (unsigned long long)(FwSeconds() * 1000.0) );
++#else
+ 	const struct tm *crt_tm = NULL;
+ 	if( !lastchar || lastchar == '\n' )
+ 	{
+@@ -314,15 +324,15 @@ void Sys_PrintLog( const char *pMsg )
+ 			crt_tm = localtime( &crt_time );
+ 	}
+ 
+-	char logtime[32] = "";
+ 	size_t logtime_len = 0;
+ 	if( crt_tm != NULL )
+ 	{
+ 		logtime_len = strftime( logtime, sizeof( logtime ), "[%H:%M:%S] ", crt_tm ); // short time
+ 		logtime_len = Q_min( logtime_len, sizeof( logtime ) - 1 ); // just in case
+ 	}
++#endif
+ 
+-#if !XASH_WIN32 && !XASH_COLORIZE_CONSOLE
++#if XASH_UEFI || ( !XASH_WIN32 && !XASH_COLORIZE_CONSOLE )
+ 	qboolean need_strip = true; // stdout sink can't render ^N, must strip first
+ #else
+ 	qboolean need_strip = s_ld.logfile != NULL || XRcon_IsActive();
+@@ -336,14 +346,21 @@ void Sys_PrintLog( const char *pMsg )
+ 		log_msg = stripped;
+ 	}
+ 
++#if XASH_UEFI
++	// Drawing the Shell text console would overwrite the GOP frame.
++	FwEngineLog( logtime );
++	FwEngineLog( log_msg );
++#else
+ 	// spew to stdout
+ 	Sys_PrintStdout( logtime, logtime_len, pMsg, log_msg );
++#endif
+ 
+ 	size_t len = Q_strlen( pMsg );
+ 
+ 	// save last char to detect when line was not ended
+ 	lastchar = len > 0 ? pMsg[len - 1] : 0;
+ 
++#if !XASH_UEFI
+ 	// spew to engine.log
+ 	if( s_ld.logfile )
+ 	{
+@@ -361,6 +378,7 @@ void Sys_PrintLog( const char *pMsg )
+ 		Sys_WriteLogfile( s_ld.logfileno, logtime, logtime_len, log_msg );
+ 		Sys_FlushLogfile();
+ 	}
++#endif
+ }
+ 
+ /*
+diff --git a/engine/common/system.c b/engine/common/system.c
+index e701518..c8740fc 100644
+--- a/engine/common/system.c
++++ b/engine/common/system.c
+@@ -19,7 +19,7 @@ GNU General Public License for more details.
+ #include <stdlib.h>
+ #include <errno.h>
+ 
+-#if _MSC_VER
++#if _MSC_VER && !XASH_UEFI
+ #include <intrin.h>
+ #endif
+ 
+@@ -128,7 +128,9 @@ void Sys_DebugBreak( void )
+ 		Platform_SetMouseGrab( false );
+ 	}
+ 
+-#if XASH_WIN32 // both MSVC and MinGW support it
++#if XASH_UEFI
++	// No host debugger is attached to the firmware application.
++#elif XASH_WIN32 // both MSVC and MinGW support it
+ 	__debugbreak();
+ #else // !_MSC_VER
+ 	INLINE_RAISE( SIGINT );
+@@ -608,7 +610,7 @@ qboolean Sys_CanRestart( void )
+ {
+ #if XASH_NSWITCH || XASH_PSVITA
+ 	return true;
+-#elif XASH_IOS
++#elif XASH_IOS || XASH_UEFI
+ 	return false;
+ #else
+ 	int exelen = wai_getExecutablePath( NULL, 0, NULL );
+@@ -624,6 +626,7 @@ Sys_NewInstanceArgs
+ newargs must have space for argc + 4 pointers
+ ==================
+ */
++#if !XASH_UEFI
+ static int Sys_NewInstanceArgs( char **newargs, int argc, const char **argv, const char *gamedir )
+ {
+ 	qboolean replaced_arg = false;
+@@ -659,6 +662,7 @@ static int Sys_NewInstanceArgs( char **newargs, int argc, const char **argv, con
+ 
+ 	return count;
+ }
++#endif
+ 
+ /*
+ ==================
+@@ -673,6 +677,11 @@ it explicitly doesn't use internal allocation or string copy utils
+ */
+ qboolean Sys_NewInstance( const char *gamedir, const char *finalmsg )
+ {
++#if XASH_UEFI
++	(void)gamedir;
++	(void)finalmsg;
++	return false;
++#else
+ 	// don't use engine allocation utils here
+ 	// they will be freed after Host_Shutdown
+ 	char **newargs = calloc( host.argc + 4, sizeof( *newargs ));
+@@ -727,6 +736,7 @@ qboolean Sys_NewInstance( const char *gamedir, const char *finalmsg )
+ #endif
+ 
+ 	return false;
++#endif
+ }
+ 
+ 
+diff --git a/engine/platform/misc/lib_static.c b/engine/platform/misc/lib_static.c
+index 2814c6a..5c0dac5 100644
+--- a/engine/platform/misc/lib_static.c
++++ b/engine/platform/misc/lib_static.c
+@@ -66,6 +66,14 @@ void *COM_FunctionFromName( void *hInstance, const char *pName )
+ 
+ const char *COM_NameForFunction( void *hInstance, void *function )
+ {
++#if XASH_UEFI
++	const table_t *symbol = hInstance;
++	for( ; symbol != NULL && symbol->name != NULL; ++symbol )
++	{
++		if( symbol->pointer == function )
++			return symbol->name;
++	}
++#endif
+ #ifdef XASH_ALLOW_SAVERESTORE_OFFSETS
+ 	return COM_OffsetNameForFunction( function );
+ #else
+diff --git a/engine/platform/platform.h b/engine/platform/platform.h
+index 204418f..47241af 100644
+--- a/engine/platform/platform.h
++++ b/engine/platform/platform.h
+@@ -185,6 +185,11 @@ void DOS_Init( void );
+ void DOS_Shutdown( void );
+ #endif
+ 
++#if XASH_UEFI
++void UEFI_InputInit( void );
++void UEFI_NanoSleep( int nsec );
++#endif
++
+ #if XASH_LINUX
+ void Linux_Init( void );
+ void Linux_Shutdown( void );
+@@ -216,6 +221,8 @@ static inline void Platform_Init( qboolean con_showalways )
+ 	PSVita_Init( );
+ #elif XASH_PS4
+ 	PS4_Init( );
++#elif XASH_UEFI
++	UEFI_InputInit();
+ #elif XASH_DOS
+ 	DOS_Init( );
+ #elif XASH_WIN32
+@@ -276,7 +283,10 @@ static inline void Platform_SetupSigtermHandling( void )
+ 
+ static inline qboolean Platform_NanoSleep( int nsec )
+ {
+-#if XASH_SDL == 3
++#if XASH_UEFI
++	UEFI_NanoSleep( nsec );
++	return true;
++#elif XASH_SDL == 3
+ 	SDLash_NanoSleep( nsec );
+ 	return true;
+ 	// SDL2 doesn't have nanosleep, so use low-level functions here
+@@ -362,7 +372,7 @@ void Platform_SetClipboardText( const char *buffer );
+ static inline void Platform_PreCreateMove( void ) { }
+ static inline int Platform_GetClipboardText( char *buffer, size_t size ) { return 0; }
+ static inline void Platform_SetClipboardText( const char *buffer ) { }
+-#if XASH_PS4 // platform/ps4/kbm_ps4.c
++#if XASH_PS4 || XASH_UEFI
+ void Platform_SetCursorType( VGUI_DefaultCursor type );
+ void GAME_EXPORT Platform_GetMousePos( int *x, int *y );
+ void GAME_EXPORT Platform_SetMousePos( int x, int y );
+@@ -382,7 +392,7 @@ static inline void GAME_EXPORT Platform_GetMousePos( int *x, int *y )
+ #endif // XASH_SDL
+ 
+ // the platform without a cursor of its own draws it after everything else
+-#if XASH_PS4
++#if XASH_PS4 || XASH_UEFI
+ void Platform_DrawCursor( void );
+ #else
+ static inline void Platform_DrawCursor( void ) { }
+@@ -395,7 +405,7 @@ qboolean Platform_MouseConnected( void );
+ static inline qboolean Platform_MouseConnected( void ) { return true; }
+ #endif
+ 
+-#if XASH_SDL || XASH_DOS
++#if XASH_SDL || XASH_DOS || XASH_UEFI
+ void Platform_RunEvents( void );
+ void Platform_MouseMove( float *x, float *y );
+ #elif XASH_PS4 // the gamepad, keyboard and mouse are polled in Platform_RunEvents
+@@ -412,7 +422,7 @@ static inline void Platform_MouseMove( float *x, float *y )
+ 
+ // rect is the area where the text is edited, in render coordinates, so the platform
+ // might keep it visible when it shows the on-screen keyboard over the game
+-#if XASH_SDL >= 2 || XASH_PSVITA || XASH_DOS || XASH_USE_EVDEV || XASH_PS4
++#if XASH_SDL >= 2 || XASH_PSVITA || XASH_DOS || XASH_USE_EVDEV || XASH_PS4 || XASH_UEFI
+ void Platform_EnableTextInput( qboolean enable, int x, int y, int w, int h );
+ #else
+ static inline void Platform_EnableTextInput( qboolean enable, int x, int y, int w, int h ) { }
+diff --git a/engine/platform/uefi/in_uefi.c b/engine/platform/uefi/in_uefi.c
+new file mode 100644
+index 0000000..d875f7a
+--- /dev/null
++++ b/engine/platform/uefi/in_uefi.c
+@@ -0,0 +1,173 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#include "platform/platform.h"
++#include "client.h"
++#include "input.h"
++#include "system.h"
++#include "firmware_platform.h"
++
++#if XASH_INPUT == INPUT_UEFI
++
++static qboolean textInput, grab;
++static unsigned int shiftKeys, oldButtons;
++static unsigned int modifierPairs[4];
++static float mouseDeltaX, mouseDeltaY;
++static int mouseX, mouseY;
++static VGUI_DefaultCursor cursorType;
++
++static const int hidKeys[0x66] = {
++	[0x04] = 'a', [0x05] = 'b', [0x06] = 'c', [0x07] = 'd', [0x08] = 'e', [0x09] = 'f',
++	[0x0a] = 'g', [0x0b] = 'h', [0x0c] = 'i', [0x0d] = 'j', [0x0e] = 'k', [0x0f] = 'l',
++	[0x10] = 'm', [0x11] = 'n', [0x12] = 'o', [0x13] = 'p', [0x14] = 'q', [0x15] = 'r',
++	[0x16] = 's', [0x17] = 't', [0x18] = 'u', [0x19] = 'v', [0x1a] = 'w', [0x1b] = 'x',
++	[0x1c] = 'y', [0x1d] = 'z', [0x1e] = '1', [0x1f] = '2', [0x20] = '3', [0x21] = '4',
++	[0x22] = '5', [0x23] = '6', [0x24] = '7', [0x25] = '8', [0x26] = '9', [0x27] = '0',
++	[0x28] = K_ENTER, [0x29] = K_ESCAPE, [0x2a] = K_BACKSPACE, [0x2b] = K_TAB, [0x2c] = K_SPACE,
++	[0x2d] = '-', [0x2e] = '=', [0x2f] = '[', [0x30] = ']', [0x31] = '\\', [0x33] = ';',
++	[0x34] = '\'', [0x35] = '`', [0x36] = ',', [0x37] = '.', [0x38] = '/', [0x39] = K_CAPSLOCK,
++	[0x3a] = K_F1, [0x3b] = K_F2, [0x3c] = K_F3, [0x3d] = K_F4, [0x3e] = K_F5, [0x3f] = K_F6,
++	[0x40] = K_F7, [0x41] = K_F8, [0x42] = K_F9, [0x43] = K_F10, [0x44] = K_F11, [0x45] = K_F12,
++	[0x48] = K_PAUSE, [0x49] = K_INS, [0x4a] = K_HOME, [0x4b] = K_PGUP, [0x4c] = K_DEL, [0x4d] = K_END,
++	[0x4e] = K_PGDN, [0x4f] = K_RIGHTARROW, [0x50] = K_LEFTARROW, [0x51] = K_DOWNARROW, [0x52] = K_UPARROW,
++	[0x54] = K_KP_SLASH, [0x55] = K_KP_MUL, [0x56] = K_KP_MINUS, [0x57] = K_KP_PLUS, [0x58] = K_KP_ENTER,
++	[0x59] = K_KP_END, [0x5a] = K_KP_DOWNARROW, [0x5b] = K_KP_PGDN, [0x5c] = K_KP_LEFTARROW,
++	[0x5d] = K_KP_5, [0x5e] = K_KP_RIGHTARROW, [0x5f] = K_KP_HOME, [0x60] = K_KP_UPARROW, [0x61] = K_KP_PGUP,
++	[0x62] = K_KP_INS, [0x63] = K_KP_DEL,
++};
++
++void UEFI_InputInit( void )
++{
++	if( FW_ERROR( FwInputStart( Sys_CheckParm( "-uefi-console-input" ) != 0,
++		Sys_CheckParm( "-uefi-hid-report" ) != 0 ) ))
++		FwLog( "FWGS input setup incomplete; inspect the HID enumeration" );
++}
++
++static void DispatchKey( unsigned int usage, qboolean down )
++{
++	static const int modifiers[] = { K_CTRL, K_SHIFT, K_ALT, K_WIN };
++	int key;
++	if( usage >= 0xe0 && usage <= 0xe7 )
++	{
++		const unsigned int slot = ( usage - 0xe0 ) % 4;
++		const unsigned int mask = 1u << (( usage - 0xe0 ) / 4 );
++		const unsigned int before = modifierPairs[slot];
++		if( down ) modifierPairs[slot] |= mask;
++		else modifierPairs[slot] &= ~mask;
++		if( slot == 1 ) shiftKeys = modifierPairs[slot];
++		if( ( before == 0 ) != ( modifierPairs[slot] == 0 ) )
++			Key_Event( modifiers[slot], down );
++		return;
++	}
++	if( usage >= sizeof( hidKeys ) / sizeof( hidKeys[0] ) || ( key = hidKeys[usage] ) == 0 )
++		return;
++	Key_Event( key, down );
++	if( textInput && down && key >= ' ' && key < K_BACKSPACE )
++		CL_CharEvent( shiftKeys ? Key_ToUpper( key ) : key );
++}
++
++static void DispatchConsoleKeys( void )
++{
++	// UEFI Simple Text Input scan codes (UEFI 2.11, Console Support).
++	static const int scanKeys[] = {
++		0, K_UPARROW, K_DOWNARROW, K_RIGHTARROW, K_LEFTARROW,
++		K_HOME, K_END, K_INS, K_DEL, K_PGUP, K_PGDN,
++		K_F1, K_F2, K_F3, K_F4, K_F5, K_F6, K_F7, K_F8, K_F9, K_F10, K_F11, K_F12, K_ESCAPE
++	};
++	unsigned short scan, character;
++	for( int i = 0; i < 8 && FwReadConsoleKey( &scan, &character ); ++i )
++	{
++		int key = scan < ARRAYSIZE( scanKeys ) ? scanKeys[scan] : 0;
++		if( !key && character == '\r' ) key = K_ENTER;
++		if( !key && character == '\b' ) key = K_BACKSPACE;
++		if( !key && character == '\t' ) key = K_TAB;
++		if( !key && character >= ' ' && character < 127 )
++			key = Q_tolower( character );
++		if( !key || Key_IsDown( key ))
++			continue;
++		Key_Event( key, true );
++		if( textInput && character >= ' ' && character < 127 && key != '`' && key != '~' )
++			CL_CharEvent( character );
++		Key_Event( key, false );
++	}
++}
++
++void Platform_RunEvents( void )
++{
++	static double nextPoll;
++	double now = FwSeconds();
++	FW_INPUT sample;
++	// Keep the idle polling limit but consume USB reports as soon as they are queued.
++	if( now < nextPoll && !FwInputPending() )
++		return;
++	nextPoll = now + 0.004;
++	FwInputPoll( &sample );
++	if( sample.LostReports )
++	{
++		Key_ClearStates();
++		IN_ClearMouseState();
++		memset( modifierPairs, 0, sizeof( modifierPairs ));
++		shiftKeys = oldButtons = 0;
++	}
++	for( unsigned int i = 0; i < sample.KeyCount; ++i )
++		DispatchKey( sample.Keys[i].Usage, sample.Keys[i].Pressed );
++	if( sample.KeyCount == 0 )
++		DispatchConsoleKeys();
++	if( grab || cls.key_dest == key_game )
++	{
++		mouseDeltaX += sample.MouseX;
++		mouseDeltaY += sample.MouseY;
++	}
++	else if( sample.MouseX || sample.MouseY )
++	{
++		Platform_SetMousePos( mouseX + sample.MouseX, mouseY + sample.MouseY );
++		if( cls.key_dest == key_menu )
++			UI_MouseMove( mouseX, mouseY );
++	}
++	for( unsigned int button = 0; button < 3; ++button )
++	{
++		unsigned int bit = 1u << button;
++		if( ( oldButtons ^ sample.Buttons ) & bit )
++			IN_MouseEvent( button, ( sample.Buttons & bit ) != 0 );
++	}
++	oldButtons = sample.Buttons;
++	if( sample.Wheel )
++		IN_MWheelEvent( sample.Wheel );
++}
++
++void Platform_MouseMove( float *x, float *y )
++{
++	*x = mouseDeltaX;
++	*y = mouseDeltaY;
++	mouseDeltaX = mouseDeltaY = 0.0f;
++}
++
++void Platform_SetMousePos( int x, int y )
++{
++	mouseX = bound( 0, x, Q_max( 0, refState.width - 1 ));
++	mouseY = bound( 0, y, Q_max( 0, refState.height - 1 ));
++}
++
++void Platform_GetMousePos( int *x, int *y )
++{
++	if( x ) *x = mouseX;
++	if( y ) *y = mouseY;
++}
++
++qboolean Platform_GetMouseGrab( void ) { return grab; }
++void Platform_SetMouseGrab( qboolean enable ) { grab = enable; mouseDeltaX = mouseDeltaY = 0.0f; }
++void Platform_SetCursorType( VGUI_DefaultCursor type ) { cursorType = type; }
++void Platform_EnableTextInput( qboolean enable, int x, int y, int w, int h )
++{
++	(void)x; (void)y; (void)w; (void)h;
++	textInput = enable;
++}
++
++void Platform_DrawCursor( void )
++{
++	if( !grab && cursorType != dc_none && cls.key_dest == key_menu )
++	{
++		ref.dllFuncs.FillRGBA( kRenderTransTexture, mouseX, mouseY, 2, 12, 245, 170, 40, 255 );
++		ref.dllFuncs.FillRGBA( kRenderTransTexture, mouseX, mouseY, 8, 2, 245, 170, 40, 255 );
++	}
++}
++
++#endif
+diff --git a/engine/platform/uefi/net_uefi.c b/engine/platform/uefi/net_uefi.c
+new file mode 100644
+index 0000000..a262868
+--- /dev/null
++++ b/engine/platform/uefi/net_uefi.c
+@@ -0,0 +1,152 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#include "common.h"
++#include "netchan.h"
++#include "net_ws.h"
++
++#if XASH_UEFI
++
++#define LOOPBACK_MESSAGES 4
++
++typedef struct
++{
++	size_t length;
++	byte data[NET_MAX_MESSAGE];
++} loopback_message_t;
++
++typedef struct
++{
++	loopback_message_t messages[LOOPBACK_MESSAGES];
++	unsigned int sent, received;
++} loopback_t;
++
++static loopback_t queues[NS_COUNT];
++static qboolean initialized;
++static CVAR_DEFINE_AUTO( net_address, "loopback", FCVAR_READ_ONLY, "local address in UEFI" );
++CVAR_DEFINE_AUTO( net_clockwindow, "0.5", FCVAR_PRIVILEGED, "clock synchronization tolerance" );
++
++void NET_Init( void )
++{
++	if( initialized ) return;
++	Cvar_RegisterVariable( &net_clockwindow );
++	Cvar_RegisterVariable( &net_address );
++	initialized = true;
++}
++
++void NET_Shutdown( void )
++{
++	initialized = false;
++	memset( queues, 0, sizeof( queues ));
++}
++
++qboolean NET_IsActive( void ) { return initialized; }
++void NET_Config( qboolean enable, qboolean changeport ) { (void)enable; (void)changeport; }
++
++qboolean NET_GetPacket( netsrc_t socket, netadr_t *from, byte *data, size_t *length )
++{
++	if( !initialized || (unsigned int)socket >= NS_COUNT || !from || !data || !length )
++		return false;
++	loopback_t *queue = &queues[socket];
++	if( queue->received == queue->sent )
++		return false;
++	const loopback_message_t *message = &queue->messages[queue->received++ % LOOPBACK_MESSAGES];
++	memcpy( data, message->data, message->length );
++	*length = message->length;
++	memset( from, 0, sizeof( *from ));
++	NET_NetadrSetType( from, NA_LOOPBACK );
++	return true;
++}
++
++void NET_SendPacketEx( netsrc_t socket, size_t length, const void *data, netadr_t to, size_t splitsize )
++{
++	(void)splitsize;
++	if( !initialized || (unsigned int)socket >= NS_COUNT || !data || length > NET_MAX_MESSAGE
++		|| !NET_IsLocalAddress( to ))
++		return;
++	loopback_t *queue = &queues[socket == NS_CLIENT ? NS_SERVER : NS_CLIENT];
++	if( queue->sent - queue->received >= LOOPBACK_MESSAGES )
++		queue->received++;
++	loopback_message_t *message = &queue->messages[queue->sent++ % LOOPBACK_MESSAGES];
++	memcpy( message->data, data, length );
++	message->length = length;
++}
++
++void NET_SendPacket( netsrc_t socket, size_t length, const void *data, netadr_t to )
++{
++	NET_SendPacketEx( socket, length, data, to, 0 );
++}
++
++const char *NET_AdrToString( const netadr_t address )
++{
++	return NET_IsLocalAddress( address ) ? "loopback" : "unavailable";
++}
++
++const char *NET_BaseAdrToString( const netadr_t address ) { return NET_AdrToString( address ); }
++qboolean NET_IsReservedAdr( netadr_t address ) { return NET_IsLocalAddress( address ); }
++
++qboolean NET_StringToAdr( const char *name, netadr_t *address )
++{
++	if( !address || !name ) return false;
++	memset( address, 0, sizeof( *address ));
++	if( !Q_stricmp( name, "localhost" ) || !Q_stricmp( name, "loopback" ) || !Q_strcmp( name, "127.0.0.1" ))
++	{
++		NET_NetadrSetType( address, NA_LOOPBACK );
++		return true;
++	}
++	return false;
++}
++
++net_gai_state_t NET_StringToAdrNB( const char *name, netadr_t *address, qboolean v6only )
++{
++	return !v6only && NET_StringToAdr( name, address ) ? NET_EAI_OK : NET_EAI_NONAME;
++}
++
++qboolean NET_StringToFilterAdr( const char *name, netadr_t *address, uint *prefix )
++{
++	(void)name; (void)address; (void)prefix;
++	return false;
++}
++
++qboolean NET_CompareBaseAdr( const netadr_t a, const netadr_t b )
++{
++	return NET_IsLocalAddress( a ) && NET_IsLocalAddress( b );
++}
++
++qboolean NET_CompareAdr( const netadr_t a, const netadr_t b ) { return NET_CompareBaseAdr( a, b ); }
++qboolean NET_CompareAdrByMask( const netadr_t a, const netadr_t b, uint prefix )
++{
++	(void)prefix;
++	return NET_CompareBaseAdr( a, b );
++}
++
++int NET_CompareAdrSort( const void *a, const void *b ) { return memcmp( a, b, sizeof( netadr_t )); }
++
++void NET_GetLocalAddress( netadr_t *ip4, netadr_t *ip6 )
++{
++	if( ip4 ) NET_StringToAdr( "localhost", ip4 );
++	if( ip6 ) memset( ip6, 0, sizeof( *ip6 ));
++}
++
++void NET_IP6BytesToNetadr( netadr_t *address, const uint8_t *ip )
++{
++	memcpy( address->ip6_0, ip, 2 );
++	memcpy( address->ip6_1, ip + 2, 14 );
++}
++
++void NET_NetadrToIP6Bytes( uint8_t *ip, const netadr_t *address )
++{
++	memcpy( ip, address->ip6_0, 2 );
++	memcpy( ip + 2, address->ip6_1, 14 );
++}
++
++qboolean NET_IsSocketError( int result ) { return result < 0; }
++qboolean NET_IsSocketValid( int socket ) { (void)socket; return false; }
++qboolean NET_MakeSocketNonBlocking( int socket ) { (void)socket; return false; }
++qboolean NET_MakeSocketReuseAddr( int socket ) { (void)socket; return false; }
++
++void XRcon_Init( void ) {}
++void XRcon_Shutdown( void ) {}
++void XRcon_Frame( void ) {}
++void XRcon_Print( const char *message ) { (void)message; }
++qboolean XRcon_IsActive( void ) { return false; }
++
++#endif
+diff --git a/engine/platform/uefi/services_uefi.c b/engine/platform/uefi/services_uefi.c
+new file mode 100644
+index 0000000..01a6898
+--- /dev/null
++++ b/engine/platform/uefi/services_uefi.c
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#include "common.h"
++#include "client.h"
++#include "net_ws.h"
++#include "voice.h"
++#include "soundlib.h"
++
++#if XASH_UEFI
++
++/* The UEFI client runs an offline game and uses the in-process loopback. */
++void SteamBroker_Init( void ) {}
++void SteamBroker_Shutdown( void ) {}
++void SteamBroker_Frame( void ) {}
++qboolean SteamBroker_InitiateGameConnection( netadr_t server, int challenge )
++{
++	(void)server; (void)challenge;
++	return false;
++}
++void SteamBroker_TerminateGameConnection( void ) {}
++
++qboolean Sound_LoadMPG( const char *name, const byte *buffer, fs_offset_t size )
++{
++	(void)name; (void)buffer; (void)size;
++	return false;
++}
++
++void HTTP_Init( void ) {}
++void HTTP_Shutdown( void ) {}
++void HTTP_Run( void ) {}
++void HTTP_ResetProcessState( void ) {}
++void HTTP_ClearCustomServers( void ) {}
++void HTTP_AddCustomServer( const char *url ) { (void)url; }
++void HTTP_AddDownload( const char *path, int size, qboolean process, resource_t *resource )
++{
++	(void)path; (void)size; (void)process; (void)resource;
++}
++qboolean HTTP_GetToMemory( const char *url, http_memory_cb_t callback, void *userdata )
++{
++	(void)url; (void)callback; (void)userdata;
++	return false;
++}
++
++voice_state_t voice;
++CVAR_DEFINE_AUTO( voice_loopback, "0", FCVAR_PRIVILEGED, "voice loopback is unavailable in UEFI" );
++
++void Voice_RegisterCvars( void ) { Cvar_RegisterVariable( &voice_loopback ); }
++qboolean Voice_Init( const char *codec, int quality, qboolean preinit )
++{
++	(void)codec; (void)quality; (void)preinit;
++	return false;
++}
++qboolean Voice_IsRecording( void ) { return false; }
++void Voice_Idle( double frametime ) { (void)frametime; }
++void Voice_AddIncomingData( int ent, const byte *data, uint size, uint frames )
++{
++	(void)ent; (void)data; (void)size; (void)frames;
++}
++void Voice_StopChannel( int ent ) { (void)ent; }
++void Voice_RecordStop( void ) {}
++void Voice_RecordStart( void ) {}
++void Voice_Disconnect( void ) {}
++void Voice_LoopbackAck( void ) {}
++void CL_AddVoiceToDatagram( void ) {}
++voice_audio_info_t Voice_GetAudioInfo( void )
++{
++	voice_audio_info_t info = { 0 };
++	return info;
++}
++
++#endif
+diff --git a/engine/platform/uefi/sys_uefi.c b/engine/platform/uefi/sys_uefi.c
+new file mode 100644
+index 0000000..ad795d5
+--- /dev/null
++++ b/engine/platform/uefi/sys_uefi.c
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#include "platform/platform.h"
++#include "firmware_platform.h"
++
++#if XASH_TIMER == TIMER_UEFI
++
++double Platform_DoubleTime( void )
++{
++	return FwSeconds();
++}
++
++platform_orientation_t Platform_GetDisplayOrientation( void )
++{
++	return ORIENTATION_LANDSCAPE;
++}
++
++void Platform_Sleep( int milliseconds )
++{
++	if( milliseconds > 0 )
++		FwPause( (FW_WORD)milliseconds * 1000 );
++}
++
++void UEFI_NanoSleep( int nanoseconds )
++{
++	if( nanoseconds > 0 )
++		FwPause( ((FW_WORD)nanoseconds + 999) / 1000 );
++}
++
++void Platform_ShellExecute( const char *path, const char *parameters )
++{
++	(void)parameters;
++	FwLog( "Ignoring external program request in EFI: %a", path ? path : "" );
++}
++
++#endif
+diff --git a/engine/platform/uefi/vid_uefi.c b/engine/platform/uefi/vid_uefi.c
+new file mode 100644
+index 0000000..08884fd
+--- /dev/null
++++ b/engine/platform/uefi/vid_uefi.c
+@@ -0,0 +1,124 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#include "platform/platform.h"
++#include "client.h"
++#include "vid_common.h"
++#include "firmware_platform.h"
++
++#if XASH_VIDEO == VIDEO_UEFI
++
++static FW_PIXEL *frame;
++static int frameWidth, frameHeight;
++static qboolean presentFailed;
++
++static vidmode_t modes[] = {
++	{ "640 x 480", 640, 480 },
++	{ "800 x 600", 800, 600 },
++	{ "1280 x 720", 1280, 720 }
++};
++
++qboolean R_Init_Video( ref_graphic_apis_t type )
++{
++	return type == REF_SOFTWARE && VID_SetMode();
++}
++
++void R_Free_Video( void )
++{
++	FwFree( frame );
++	frame = NULL;
++	frameWidth = frameHeight = 0;
++}
++
++qboolean VID_SetMode( void )
++{
++	int width = (int)window_width.value;
++	int height = (int)window_height.value;
++	if( width < VID_MIN_WIDTH || height < VID_MIN_HEIGHT )
++	{
++		width = DEFAULT_MODE_WIDTH;
++		height = DEFAULT_MODE_HEIGHT;
++	}
++	return R_ChangeDisplaySettings( width, height, WINDOW_MODE_FULLSCREEN ) == rserr_ok;
++}
++
++rserr_t R_ChangeDisplaySettings( int width, int height, window_mode_t window_mode )
++{
++	(void)window_mode;
++	if( width < VID_MIN_WIDTH || height < VID_MIN_HEIGHT || width > 4096 || height > 2160 )
++		return rserr_invalid_mode;
++	if( FW_ERROR( FwSelectVideo( (unsigned int)width, (unsigned int)height )))
++		return rserr_invalid_mode;
++	refState.window_mode = WINDOW_MODE_FULLSCREEN;
++	refState.desktopBitsPixel = 32;
++	Cvar_DirectSetValue( &vid_fullscreen, WINDOW_MODE_FULLSCREEN );
++	R_SaveVideoMode( width, height, width, height, false );
++	return rserr_ok;
++}
++
++int R_MaxVideoModes( void )
++{
++	return (int)( sizeof( modes ) / sizeof( modes[0] ));
++}
++
++vidmode_t *R_GetVideoMode( int mode )
++{
++	return mode >= 0 && mode < R_MaxVideoModes() ? &modes[mode] : NULL;
++}
++
++qboolean SW_CreateBuffer( int width, int height, uint *stride, uint *bpp, uint *red, uint *green, uint *blue )
++{
++	FW_PIXEL *newFrame;
++	if( width <= 0 || height <= 0 || width > 4096 || height > 2160 )
++		return false;
++	newFrame = FwAllocate( (FW_WORD)width * (FW_WORD)height * sizeof( *frame ));
++	if( newFrame == NULL )
++		return false;
++	FwFree( frame );
++	frame = newFrame;
++	frameWidth = width;
++	frameHeight = height;
++	presentFailed = false;
++	*stride = (uint)width;
++	*bpp = sizeof( *frame );
++	*red = 0x00ff0000;
++	*green = 0x0000ff00;
++	*blue = 0x000000ff;
++	return true;
++}
++
++void *SW_LockBuffer( void )
++{
++	return frame;
++}
++
++void SW_UnlockBuffer( void )
++{
++	if( frame != NULL )
++	{
++		FW_WORD status = FwPresent( frame, (FW_WORD)frameWidth, (FW_WORD)frameHeight );
++		if( FW_ERROR( status ) && !presentFailed )
++			FwLog( "FWGS frame present failed: %x", status );
++		presentFailed = FW_ERROR( status );
++	}
++}
++
++void Platform_Minimize_f( void ) {}
++void GL_SwapBuffers( void ) {}
++void GL_UpdateSwapInterval( void ) {}
++void *GL_GetProcAddress( const char *name ) { (void)name; return NULL; }
++int GL_SetAttribute( int attr, int val ) { (void)attr; (void)val; return -1; }
++int GL_GetAttribute( int attr, int *val ) { (void)attr; if( val ) *val = 0; return -1; }
++
++ref_window_type_t R_GetWindowHandle( void **handle, ref_window_type_t type )
++{
++	(void)type;
++	if( handle )
++		*handle = NULL;
++	return REF_WINDOW_TYPE_NULL;
++}
++
++void VID_Info_f( void )
++{
++	Con_Printf( "UEFI graphics output, %dx%d, software rendering\n", refState.width, refState.height );
++}
++
++#endif
+diff --git a/filesystem/io.c b/filesystem/io.c
+index d30047f..8f788cd 100644
+--- a/filesystem/io.c
++++ b/filesystem/io.c
+@@ -160,7 +160,7 @@ int FS_Flush( file_t *file )
+ 	FS_Purge( file );
+ 
+ 	// sync
+-#if XASH_POSIX
++#if XASH_POSIX || XASH_UEFI
+ 	if( fsync( file->handle ) < 0 )
+ 		return EOF;
+ #else
+diff --git a/filesystem/sys.c b/filesystem/sys.c
+index b490cfa..cce4e5c 100644
+--- a/filesystem/sys.c
++++ b/filesystem/sys.c
+@@ -180,12 +180,24 @@ void listdirectory( stringlist_t *list, const char *path, qboolean dirs_only )
+ 	struct dirent *entry;
+ 	while(( entry = readdir( dir )))
+ 	{
++#if XASH_UEFI
++		char name[( MAXNAMLEN + 1 ) * 3];
++		const size_t nameOffset = offsetof( struct dirent, FileName );
++		if( entry->Size < nameOffset + sizeof( entry->FileName[0] ))
++			continue;
++		if( dirs_only && !( entry->Attribute & DT_DIRECTORY ))
++			continue;
++		Q_UTF16ToUTF8( name, sizeof( name ), entry->FileName,
++			( entry->Size - nameOffset ) / sizeof( entry->FileName[0] ));
++		stringlistappend( list, name );
++#else
+ #if HAVE_DIRENT_D_TYPE
+ 		if( dirs_only && entry->d_type != DT_DIR && entry->d_type != DT_LNK && entry->d_type != DT_UNKNOWN )
+ 			continue;
+ #endif // HAVE_DIRENT_D_TYPE
+ 
+ 		stringlistappend( list, entry->d_name );
++#endif // XASH_UEFI
+ 	}
+ 
+ 	closedir( dir );
+@@ -502,7 +514,7 @@ int FS_SetCurrentDirectory( const char *path )
+ 		Sys_Error( "Changing directory to %s failed: %s\n", path, buf );
+ 		return false;
+ 	}
+-#elif XASH_POSIX
++#elif XASH_POSIX || XASH_UEFI
+ 	if( chdir( path ) < 0 )
+ 	{
+ 		Sys_Error( "Changing directory to %s failed: %s\n", path, strerror( errno ));
+diff --git a/public/crtlib.c b/public/crtlib.c
+index a8e3807..3f34a0d 100644
+--- a/public/crtlib.c
++++ b/public/crtlib.c
+@@ -369,7 +369,7 @@ int Q_vsnprintf( char *buffer, size_t buffersize, const char *format, va_list ar
+ 		return -1; // report as overflow
+ 
+ 	int result;
+-#ifndef _MSC_VER
++#if !defined( _MSC_VER ) || XASH_UEFI
+ 	result = vsnprintf( buffer, buffersize, format, args );
+ #else
+ 	__try
+diff --git a/ref/soft/r_draw.c b/ref/soft/r_draw.c
+index 5e64fcd..f2e939e 100644
+--- a/ref/soft/r_draw.c
++++ b/ref/soft/r_draw.c
+@@ -30,6 +30,20 @@ void R_GetTextureParms( int *w, int *h, int texnum )
+ 		*h = glt->srcHeight;
+ }
+ 
++#if XASH_UEFI
++static pixel_t Draw_BlendOverlay( pixel_t src, pixel_t dst, int alpha, qboolean additive )
++{
++	const uint source = R_UnpackColor( src );
++	const uint screen = R_UnpackColor( dst );
++	const uint retain = additive ? 7 : 7 - alpha;
++	uint r = Q_min( 31, (( source >> 16 ) * alpha + ( screen >> 16 ) * retain + 3 ) / 7 );
++	uint g = Q_min( 63, ((( source >> 8 ) & 255 ) * alpha + (( screen >> 8 ) & 255 ) * retain + 3 ) / 7 );
++	uint b = Q_min( 31, ((( source ) & 255 ) * alpha + (( screen ) & 255 ) * retain + 3 ) / 7 );
++
++	return R_PackColor( r, g, b );
++}
++#endif
++
+ /*
+ =============
+ Draw_StretchPicImplementation
+@@ -104,7 +118,11 @@ static void R_DrawStretchPicImplementation( int x, int y, int w, int h, int s1,
+ 
+ 			if( transparent )
+ 			{
++#if XASH_UEFI
++				alpha = ( alpha * ( src >> 13 ) + 3 ) / 7;
++#else
+ 				alpha &= src >> ( 16 - 3 );
++#endif
+ 				src = src << 3;
+ 			}
+ 
+@@ -117,7 +135,11 @@ static void R_DrawStretchPicImplementation( int x, int y, int w, int h, int s1,
+ 			if( vid.rendermode == kRenderTransAdd )
+ 			{
+ 				pixel_t screen = dest[u];
++#if XASH_UEFI
++				dest[u] = Draw_BlendOverlay( src, screen, alpha, true );
++#else
+ 				dest[u] = vid.addmap[( src & 0xff00 ) | ( screen >> 8 )] << 8 | ( screen & 0xff ) | (( src & 0xff ) >> 0 );
++#endif
+ 			}
+ 			else if( vid.rendermode == kRenderScreenFadeModulate )
+ 			{
+@@ -127,7 +149,11 @@ static void R_DrawStretchPicImplementation( int x, int y, int w, int h, int s1,
+ 			else if( alpha < 7 ) // && (vid.rendermode == kRenderTransAlpha || vid.rendermode == kRenderTransTexture ) )
+ 			{
+ 				pixel_t screen = dest[u];                    //  | 0xff & screen & src ;
++#if XASH_UEFI
++				dest[u] = Draw_BlendOverlay( src, screen, alpha, false );
++#else
+ 				dest[u] = BLEND_ALPHA( alpha, src, screen ); // vid.alphamap[( alpha << 16)|(src & 0xff00)|(screen>>8)] << 8 | (screen & 0xff) >> 3 | ((src & 0xff) >> 3);
++#endif
+ 			}
+ 			else
+ 				dest[u] = src;
+@@ -198,12 +224,20 @@ void Draw_Fill( int x, int y, int w, int h )
+ 			if( vid.rendermode == kRenderTransAdd )
+ 			{
+ 				pixel_t screen = dest[u];
++#if XASH_UEFI
++				dest[u] = Draw_BlendOverlay( src, screen, alpha, true );
++#else
+ 				dest[u] = vid.addmap[( src & 0xff00 ) | ( screen >> 8 )] << 8 | ( screen & 0xff ) | (( src & 0xff ) >> 0 );
++#endif
+ 			}
+ 			else if( alpha < 7 ) // && (vid.rendermode == kRenderTransAlpha || vid.rendermode == kRenderTransTexture ) )
+ 			{
+ 				pixel_t screen = dest[u];                    //  | 0xff & screen & src ;
++#if XASH_UEFI
++				dest[u] = Draw_BlendOverlay( src, screen, alpha, false );
++#else
+ 				dest[u] = BLEND_ALPHA( alpha, src, screen ); // vid.alphamap[( alpha << 16)|(src & 0xff00)|(screen>>8)] << 8 | (screen & 0xff) >> 3 | ((src & 0xff) >> 3);
++#endif
+ 			}
+ 			else
+ 				dest[u] = src;
+diff --git a/ref/soft/r_local.h b/ref/soft/r_local.h
+index 7924335..1866e7e 100644
+--- a/ref/soft/r_local.h
++++ b/ref/soft/r_local.h
+@@ -1068,6 +1068,25 @@ void R_SetUpWorldTransform( void );
+ #define BLEND_ADD( src, screen )              vid.addmap[(( src ) & 0xff00 ) | (( screen ) >> 8 )] << 8 | (( screen ) & 0xff ) | ((( src ) & 0xff ) >> 0 );
+ #define BLEND_COLOR( src, color )             vid.modmap[(( src ) & 0xff00 ) | (( color ) >> 8 )] << 8 | (( src ) & ( color ) & 0xff ) | ((( src ) & 0xff ) >> 3 );
+ 
++#if XASH_UEFI
++// Convert between the software buffer's interleaved RGB565 and channel values.
++static inline uint R_UnpackColor( pixel_t pixel )
++{
++	uint r = (( pixel >> 13 ) << 2 ) | MOVE_BIT( pixel, 5, 1 ) | MOVE_BIT( pixel, 2, 0 );
++	uint g = (( ( pixel >> 10 ) & 7 ) << 3 ) | MOVE_BIT( pixel, 7, 2 ) | MOVE_BIT( pixel, 4, 1 ) | MOVE_BIT( pixel, 1, 0 );
++	uint b = (( ( pixel >> 8 ) & 3 ) << 3 ) | MOVE_BIT( pixel, 6, 2 ) | MOVE_BIT( pixel, 3, 1 ) | MOVE_BIT( pixel, 0, 0 );
++	return r << 16 | g << 8 | b;
++}
++
++static inline pixel_t R_PackColor( uint r, uint g, uint b )
++{
++	uint major = ( r >> 2 ) << 13 | ( g >> 3 ) << 10 | ( b >> 3 ) << 8;
++	uint minor = MOVE_BIT( r, 1, 5 ) | MOVE_BIT( r, 0, 2 ) | MOVE_BIT( g, 2, 7 )
++		| MOVE_BIT( g, 1, 4 ) | MOVE_BIT( g, 0, 1 ) | MOVE_BIT( b, 2, 6 ) | MOVE_BIT( b, 1, 3 ) | MOVE_BIT( b, 0, 0 );
++	return major | minor;
++}
++#endif
++
+ #define LM_SAMPLE_SIZE_AUTO( surf ) ( tr.sample_size == -1 ? gEngfuncs.Mod_SampleSizeForFace( surf ) : tr.sample_size )
+ 
+ 
+diff --git a/ref/soft/r_polyse.c b/ref/soft/r_polyse.c
+index 9d304f2..b798375 100644
+--- a/ref/soft/r_polyse.c
++++ b/ref/soft/r_polyse.c
+@@ -809,6 +809,9 @@ R_PolysetDrawSpansAdditiveGeneric
+ */
+ static inline void R_PolysetDrawSpansAdditiveGeneric( spanpackage_t *pspanpackage, qboolean alphatexture )
+ {
++#if XASH_UEFI
++	const uint tint = R_UnpackColor( vid.color );
++#endif
+ 	int     lcount;
+ 	pixel_t *lpdest;
+ 	pixel_t *lptex;
+@@ -870,9 +873,18 @@ static inline void R_PolysetDrawSpansAdditiveGeneric( spanpackage_t *pspanpackag
+ 
+ 					if( visible )
+ 					{
++#if XASH_UEFI
++						const uint source = R_UnpackColor( temp );
++						const uint screen = R_UnpackColor( *lpdest );
++						// Preserve dim channels that would round down twice in the coarse tables.
++						const uint r = Q_min( 31, ( screen >> 16 ) + (( source >> 16 ) * ( tint >> 16 ) + 15 ) / 31 );
++						const uint g = Q_min( 63, (( screen >> 8 ) & 63 ) + ((( source >> 8 ) & 63 ) * (( tint >> 8 ) & 63 ) + 31 ) / 63 );
++						const uint b = Q_min( 31, ( screen & 31 ) + (( source & 31 ) * ( tint & 31 ) + 15 ) / 31 );
++						*lpdest = R_PackColor( r, g, b );
++#else
+ 						temp = BLEND_COLOR( temp, vid.color );
+-
+ 						*lpdest = BLEND_ADD( temp, *lpdest );
++#endif
+ 					}
+ 
+ 				}

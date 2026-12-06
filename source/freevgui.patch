@@ -1,0 +1,298 @@
+diff --git a/controls/frame.cpp b/controls/frame.cpp
+index 513112d..372b9f7 100644
+--- a/controls/frame.cpp
++++ b/controls/frame.cpp
+@@ -101,7 +101,11 @@ private:
+ 	Frame *getFrame()
+ 	{
+ 		// RTTI is a requirement, sorry.
++#if defined(XASH_UEFI)
++		return nativePanelCast<Frame>( panel->getParent(), Panel::NativeType::Frame );
++#else
+ 		return dynamic_cast<Frame *>( panel->getParent());
++#endif
+ 	}
+ 
+ 	Panel *resolveTarget()
+@@ -138,6 +142,9 @@ static Panel *makeGrip( Frame *frame, int x, int y, int w, int h, Cursor::Defaul
+ Frame::Frame( int x, int y, int wide, int tall ) :
+ 	Panel( x, y, wide, tall ), title( nullptr ), internal( true ), sizeable( true ), moveable( true )
+ {
++#if defined(XASH_UEFI)
++	setNativeType( NativeType::Frame );
++#endif
+ 	setTitle( "Untitled" );
+ 	setMinimumSize( 64, 33 );
+ 
+diff --git a/controls/header.cpp b/controls/header.cpp
+index 892c553..0ef6040 100644
+--- a/controls/header.cpp
++++ b/controls/header.cpp
+@@ -55,6 +55,9 @@ HeaderPanel::HeaderPanel( int x, int y, int w, int h ) : Panel( x, y, w, h ),
+ 	sliderWide( 11 ),
+ 	dragging( false )
+ {
++#if defined(XASH_UEFI)
++	setNativeType( NativeType::Header );
++#endif
+ 	sectionLayer->setPaintBorderEnabled( false );
+ 	sectionLayer->setPaintBackgroundEnabled( false );
+ 	sectionLayer->setPaintEnabled( false );
+diff --git a/controls/table.cpp b/controls/table.cpp
+index 27bf0d3..8f6d55c 100644
+--- a/controls/table.cpp
++++ b/controls/table.cpp
+@@ -20,7 +20,11 @@ public:
+ 
+ 	virtual void valueChanged( Panel *p ) override
+ 	{
++#if defined(XASH_UEFI)
++		HeaderPanel *hp = nativePanelCast<HeaderPanel>( p, Panel::NativeType::Header );
++#else
+ 		HeaderPanel *hp = dynamic_cast<HeaderPanel *>( p );
++#endif
+ 
+ 		if( !hp )
+ 			return;
+diff --git a/controls/treefolder.cpp b/controls/treefolder.cpp
+index 94626c9..43431e8 100644
+--- a/controls/treefolder.cpp
++++ b/controls/treefolder.cpp
+@@ -22,6 +22,15 @@ public:
+ 	}
+ };
+ 
++static TreeFolder *ToTreeFolder( Panel *panel )
++{
++#if defined(XASH_UEFI)
++	return nativePanelCast<TreeFolder>( panel, Panel::NativeType::TreeFolder );
++#else
++	return dynamic_cast<TreeFolder *>( panel );
++#endif
++}
++
+ class TreeFolderVerticalLayout : public Layout
+ {
+ 	int hgap, vgap;
+@@ -43,7 +52,7 @@ public:
+ 			int x = i == 0 ? 0 : hgap;
+ 
+ 			// nested folders re-lay-out before we measure them
+-			TreeFolder *childFolder = dynamic_cast<TreeFolder *>( child );
++			TreeFolder *childFolder = ToTreeFolder( child );
+ 			if( childFolder )
+ 				childFolder->invalidateLayout( true );
+ 
+@@ -62,7 +71,7 @@ public:
+ 			}
+ 		}
+ 
+-		TreeFolder *folder = dynamic_cast<TreeFolder *>( panel );
++		TreeFolder *folder = ToTreeFolder( panel );
+ 		if( folder )
+ 		{
+ 			if( folder->isOpened( ))
+@@ -86,6 +95,9 @@ TreeFolder::TreeFolder( const char *name, int x, int y ) : Panel( x, y, 500, 500
+ 
+ void TreeFolder::init( const char *name )
+ {
++#if defined(XASH_UEFI)
++	setNativeType( NativeType::TreeFolder );
++#endif
+ 	opened = false;
+ 
+ 	Label *label = new Label( name, 0, 0 );
+@@ -107,7 +119,7 @@ void TreeFolder::setOpened( bool open )
+ 
+ 	for( Panel *p = this; p; p = p->getParent( ))
+ 	{
+-		TreeFolder *folder = dynamic_cast<TreeFolder *>( p );
++		TreeFolder *folder = ToTreeFolder( p );
+ 
+ 		if( folder )
+ 		{
+@@ -127,7 +139,7 @@ void TreeFolder::setOpenedTraverse( bool open )
+ 
+ 	for( int i = 0; i < getChildCount(); i++ )
+ 	{
+-		TreeFolder *folder = dynamic_cast<TreeFolder *>( getChild( i ));
++		TreeFolder *folder = ToTreeFolder( getChild( i ));
+ 
+ 		if( folder )
+ 			folder->setOpenedTraverse( open );
+@@ -157,7 +169,7 @@ void TreeFolder::paintBackground()
+ 		int cx, cy, cw, ch;
+ 		child->getBounds( cx, cy, cw, ch );
+ 
+-		TreeFolder *folder = dynamic_cast<TreeFolder *>( child );
++		TreeFolder *folder = ToTreeFolder( child );
+ 		int y = folder ? cy + 10 : cy + ch / 2;
+ 
+ 		drawFilledRect( x0, y, x1, y + 1 );
+@@ -172,7 +184,7 @@ void TreeFolder::paintBackground()
+ 	{
+ 		Panel *child = getChild( i );
+ 
+-		TreeFolder *folder = dynamic_cast<TreeFolder *>( child );
++		TreeFolder *folder = ToTreeFolder( child );
+ 		if( !folder )
+ 			continue;
+ 
+diff --git a/controls/wizard.cpp b/controls/wizard.cpp
+index c146054..1a32ed3 100644
+--- a/controls/wizard.cpp
++++ b/controls/wizard.cpp
+@@ -1,7 +1,6 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ // Copyright (C) 2024-2026 Alibek Omarov
+ 
+-#include <initializer_list>
+ #include "controls/wizard.h"
+ 
+ using namespace vgui;
+@@ -93,7 +92,8 @@ void WizardPanel::performLayout()
+ 	wizardPage->setBounds( 2, 2, wide - 4, tall - bTall - 8 );
+ 
+ 	int x = wide - gap * 2;
+-	for( Button *btn: { cancelButton, finishedButton, nextButton, backButton })
++	Button *buttons[] = { cancelButton, finishedButton, nextButton, backButton };
++	for( Button *btn : buttons )
+ 	{
+ 		btn->setPos( x - btn->getWide(), rowY );
+ 
+diff --git a/layout.cpp b/layout.cpp
+index 6102e48..763f48a 100644
+--- a/layout.cpp
++++ b/layout.cpp
+@@ -18,6 +18,16 @@ public:
+ 	BorderLayout::Alignment alignment;
+ };
+ 
++static BorderLayoutInfo *ToBorderLayoutInfo( LayoutInfo *info )
++{
++#if defined(XASH_UEFI)
++	// BorderLayoutInfo is FreeVGUI's only LayoutInfo implementation.
++	return static_cast<BorderLayoutInfo *>( info );
++#else
++	return dynamic_cast<BorderLayoutInfo *>( info );
++#endif
++}
++
+ LayoutInfo *BorderLayout::createLayoutInfo( Alignment alignment )
+ {
+ 	BorderLayoutInfo *bli = new BorderLayoutInfo();
+@@ -41,7 +51,7 @@ void BorderLayout::performLayout( Panel *p )
+ 
+ 	for( int i = 0; i < p->getChildCount(); i++ )
+ 	{
+-		BorderLayoutInfo *bli = dynamic_cast<BorderLayoutInfo *>( p->getChild( i )->getLayoutInfo( ));
++		BorderLayoutInfo *bli = ToBorderLayoutInfo( p->getChild( i )->getLayoutInfo() );
+ 
+ 		if( !bli )
+ 			continue;
+@@ -72,7 +82,7 @@ void BorderLayout::performLayout( Panel *p )
+ 
+ 	for( int i = 0; i < p->getChildCount(); i++ )
+ 	{
+-		BorderLayoutInfo *bli = dynamic_cast<BorderLayoutInfo *>( p->getChild( i )->getLayoutInfo( ));
++		BorderLayoutInfo *bli = ToBorderLayoutInfo( p->getChild( i )->getLayoutInfo() );
+ 
+ 		if( !bli )
+ 			continue;
+diff --git a/panel.h b/panel.h
+index 7d28928..9fca8f6 100644
+--- a/panel.h
++++ b/panel.h
+@@ -29,6 +29,10 @@ class CLASSEXPORT Panel
+ 	friend class Image;
+ 	friend class SurfaceBase;
+ public:
++#if defined(XASH_UEFI)
++	enum class NativeType : unsigned char { Panel, Frame, Header, TreeFolder };
++	NativeType getNativeType() const { return nativeType; }
++#endif
+ 	Panel( int x, int y, int w, int h );
+ 	Panel();
+ 	virtual void setPos( int x, int y );
+@@ -189,6 +193,9 @@ protected:
+ 	bool autoFocusNavEnabled;
+ 
+ 	Border *border;
++#if defined(XASH_UEFI)
++	void setNativeType( NativeType type ) { nativeType = type; }
++#endif
+ private:
+ 	void init( int x, int y, int w, int h );
+ 
+@@ -201,9 +208,19 @@ private:
+ 	bool paintBorderEnabled;
+ 	bool paintBackgroundEnabled;
+ 	bool paintEnabled;
++#if defined(XASH_UEFI)
++	NativeType nativeType = NativeType::Panel;
++#endif
+ };
+ CHECK_STRUCT_SIZE( Panel, 188, 264, 264 );
+ 
++#if defined(XASH_UEFI)
++template<class T> T *nativePanelCast( Panel *panel, Panel::NativeType type )
++{
++	return panel && panel->getNativeType() == type ? static_cast<T *>( panel ) : nullptr;
++}
++#endif
++
+ class CLASSEXPORT FocusNavGroup
+ {
+ 	friend class Panel;
+diff --git a/platform/posix/app.cpp b/platform/posix/app.cpp
+index 46ed94d..e57365c 100644
+--- a/platform/posix/app.cpp
++++ b/platform/posix/app.cpp
+@@ -3,6 +3,9 @@
+ 
+ #include <time.h>
+ #include "app.h"
++#if XASH_UEFI
++#include "firmware_platform.h"
++#endif
+ 
+ using namespace vgui;
+ 
+@@ -13,11 +16,15 @@ void App::internalSetMouseArena(int, int, int, int, bool)
+ 
+ long int App::getTimeMillis()
+ {
++#if XASH_UEFI
++	return static_cast<long>( FwSeconds() * 1000.0 );
++#else
+ 	struct timespec ts;
+ 
+ 	clock_gettime( CLOCK_MONOTONIC, &ts );
+ 
+ 	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++#endif
+ }
+ 
+ void App::platTick()
+diff --git a/vgui.h b/vgui.h
+index b0d2c7c..220e111 100644
+--- a/vgui.h
++++ b/vgui.h
+@@ -16,7 +16,7 @@
+ 		#define EXPORT __attribute__(( visibility ( "default" )))
+ 	#endif
+ 	#define FORMAT_CHECK( x ) __attribute__(( format( printf, x, x + 1 )))
+-#elif defined( _MSC_VER )
++#elif defined( _MSC_VER ) && !XASH_UEFI
+ 	#define EXPORT __declspec( dllexport )
+ #endif
+ 
+@@ -30,7 +30,7 @@
+ 
+ #if defined( __LP64__ ) || defined( _LP64 )
+ 	#define CHECK_STRUCT_SIZE( type, sizeIlp32, sizeLp64, sizeLlp64 ) static_assert( sizeof( type ) == sizeLp64, "invalid size" )
+-#elif defined( _WIN64 )
++#elif defined( _WIN64 ) || ( XASH_UEFI && defined( _M_X64 ))
+ 	#define CHECK_STRUCT_SIZE( type, sizeIlp32, sizeLp64, sizeLlp64 ) static_assert( sizeof( type ) == sizeLlp64, "invalid size" )
+ #else
+ 	#define CHECK_STRUCT_SIZE( type, sizeIlp32, sizeLp64, sizeLlp64 ) static_assert( sizeof( type ) == sizeIlp32, "invalid size" )

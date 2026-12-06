@@ -1,0 +1,70 @@
+diff --git a/fmtstr.h b/fmtstr.h
+index cfdccdc..37cb924 100644
+--- a/fmtstr.h
++++ b/fmtstr.h
+@@ -11,8 +11,8 @@
+ 
+ #include <stdarg.h>
+ #include <stdio.h>
+-#include <cinttypes>
+-#include <cmath>
++#include <inttypes.h>
++#include <math.h>
+ #include "strtools.h"
+ 
+ #if defined( _WIN32 )
+diff --git a/generichash.cpp b/generichash.cpp
+index c3d7731..f627c39 100644
+--- a/generichash.cpp
++++ b/generichash.cpp
+@@ -17,7 +17,7 @@
+ #include <strtools.h>
+ #include "minbase_endian.h"
+ 
+-#if defined(_MSC_VER) && _MSC_VER > 1200
++#if defined(_MSC_VER) && _MSC_VER > 1200 && !defined(XASH_UEFI)
+ #define ROTL32(x,y)	_rotl(x,y)
+ #define ROTL64(x,y)	_rotl64(x,y)
+ #else // defined(_MSC_VER) && _MSC_VER > 1200
+diff --git a/minbase_endian.h b/minbase_endian.h
+index 8165a1f..5fb9813 100644
+--- a/minbase_endian.h
++++ b/minbase_endian.h
+@@ -71,7 +71,7 @@ inline T QWordSwapC( T dw )
+ #define DWordSwap DWordSwapC
+ #define QWordSwap QWordSwapC
+ 
+-#if defined _WIN32 || defined __DOS__
++#if defined _WIN32 || defined __DOS__ || defined XASH_UEFI
+ 	#define __LITTLE_ENDIAN 4321
+ 	#define __BIG_ENDIAN 1234
+ 	#define __BYTE_ORDER __LITTLE_ENDIAN //!!!
+diff --git a/miniutl.h b/miniutl.h
+index 1ad5567..3184149 100644
+--- a/miniutl.h
++++ b/miniutl.h
+@@ -141,7 +141,10 @@ static inline T const & Max( T const &val1, T const &val2 )
+ 
+ typedef unsigned int uint;
+ 
+-#ifdef _MSC_VER
++#if defined(XASH_UEFI)
++inline void *operator new( size_t, void *pMemory ) noexcept { return pMemory; }
++inline void operator delete( void *, void * ) noexcept {}
++#elif defined(_MSC_VER)
+ #include <new.h>
+ #else
+ #include <new>
+diff --git a/utllinkedlist.h b/utllinkedlist.h
+index 5780564..65c52fe 100644
+--- a/utllinkedlist.h
++++ b/utllinkedlist.h
+@@ -10,7 +10,7 @@
+ #ifndef UTLLINKEDLIST_H
+ #define UTLLINKEDLIST_H
+ 
+-#include <cinttypes>
++#include <inttypes.h>
+ #include "utlmemory.h"
+ 
+ // This is a useful macro to iterate from head to tail in a CUtlLinkedList.

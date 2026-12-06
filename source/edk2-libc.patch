@@ -1,0 +1,197 @@
+diff --git a/AppPkg/Applications/Main/Main.inf b/AppPkg/Applications/Main/Main.inf
+index ee796eb..3242640 100644
+--- a/AppPkg/Applications/Main/Main.inf
++++ b/AppPkg/Applications/Main/Main.inf
+@@ -29,3 +29,6 @@
+ [LibraryClasses]
+   LibC
+   LibStdio
++  LibMath
++  LibNetUtil
++  DevMedia
+diff --git a/StdLib/LibC/Uefi/Devices/UefiShell/daShell.c b/StdLib/LibC/Uefi/Devices/UefiShell/daShell.c
+index 06fcc3b..483fece 100644
+--- a/StdLib/LibC/Uefi/Devices/UefiShell/daShell.c
++++ b/StdLib/LibC/Uefi/Devices/UefiShell/daShell.c
+@@ -58,6 +58,16 @@ da_ShellClose(
+   return 0;
+ }
+ 
++static int EFIAPI da_ShellFlush(struct __filedes *file)
++{
++  EFIerrno = ShellFlushFile((SHELL_FILE_HANDLE)file->devdata);
++  if (RETURN_ERROR(EFIerrno)) {
++    errno = EFI2errno(EFIerrno);
++    return -1;
++  }
++  return 0;
++}
++
+ /** EFI Shell specific operations for deleting a file or directory.
+ 
+     @param[in]    filp    Pointer to a file descriptor structure.
+@@ -818,7 +828,7 @@ __ctor_DevShell(
+   Stream->Abstraction.fo_write    = &da_ShellWrite;
+   Stream->Abstraction.fo_fcntl    = &fnullop_fcntl;
+   Stream->Abstraction.fo_poll     = &da_ShellPoll;
+-  Stream->Abstraction.fo_flush    = &fnullop_flush;
++  Stream->Abstraction.fo_flush    = &da_ShellFlush;
+   Stream->Abstraction.fo_stat     = &da_ShellStat;
+   Stream->Abstraction.fo_ioctl    = &da_ShellIoctl;
+   Stream->Abstraction.fo_delete   = &da_ShellDelete;
+diff --git a/StdLib/LibC/Uefi/Devices/Utility/Path.c b/StdLib/LibC/Uefi/Devices/Utility/Path.c
+index c0547d6..ea4da77 100644
+--- a/StdLib/LibC/Uefi/Devices/Utility/Path.c
++++ b/StdLib/LibC/Uefi/Devices/Utility/Path.c
+@@ -11,6 +11,7 @@
+     WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
+ **/
+ #include  <Library/BaseLib.h>
++#include  <Library/ShellLib.h>
+ 
+ #include  <LibConfig.h>
+ 
+@@ -106,37 +107,43 @@ wchar_t *
+ NormalizePath( const char *path)
+ {
+   RETURN_STATUS  Status;
+-  wchar_t        *temp;
+-  wchar_t        *OldPath;
+   wchar_t        *NewPath;
+-  size_t         Length;
+-
+-  Status = AsciiStrToUnicodeStrS (path, gMD->UString, UNICODE_STRING_MAX);
+-  if (RETURN_ERROR (Status)) {
+-    errno    = EINVAL;
+-    EFIerrno = Status;
++  wchar_t        *Tail;
++  CONST CHAR16   *Current;
++  const char     *Scan;
++  size_t         Prefix = 0;
++  size_t         Length = AsciiStrLen(path) + 1;
++
++  /* Use an explicit mapping for firmware that resolves paths relative to the Shell binary. */
++  for (Scan = path; *Scan != '\0' && *Scan != ':' && *Scan != '\\' && *Scan != '/'; ++Scan) {}
++  Current = ShellGetCurrentDir(NULL);
++  if (Current != NULL && *Scan != ':' && *path != '\0' && *path != '>'
++      && AsciiStriCmp(path, "NUL") != 0 && AsciiStriCmp(path, "NULL") != 0) {
++    Prefix = (*path == '\\' || *path == '/') ? wcscspn(Current, L":") + 1 : StrLen(Current);
+   }
+-  OldPath = gMD->UString;
+-  Length  = wcslen(OldPath) + 1;
+ 
+-  NewPath = calloc(Length, sizeof(wchar_t));
+-  if(NewPath != NULL) {
+-    temp = NewPath;
+-    for( ; *OldPath; ++OldPath) {
+-      if(*OldPath == L'/') {
+-        *temp = L'\\';
+-      }
+-      else {
+-        *temp = *OldPath;
+-      }
+-      ++temp;
+-    }
+-  }
+-  else {
++  NewPath = calloc(Prefix + Length + 1, sizeof(wchar_t));
++  if (NewPath == NULL) {
+     errno     = ENOMEM;
+     EFIerrno  = RETURN_OUT_OF_RESOURCES;
++    return NULL;
+   }
+-  return NewPath;
++  Tail = NewPath;
++  if (Prefix != 0) {
++    wmemcpy(NewPath, Current, Prefix);
++    Tail += Prefix;
++    if (*path != '\\' && *path != '/') {
++      *Tail++ = L'\\';
++    }
++  }
++  Status = AsciiStrToUnicodeStrS(path, Tail, Length);
++  if (RETURN_ERROR(Status)) {
++    free(NewPath);
++    errno = EINVAL;
++    EFIerrno = Status;
++    return NULL;
++  }
++  return PathCleanUpDirectories(NewPath);
+ }
+ 
+ /** Process a wide character string representing a Mapping Path and extract the instance number.
+diff --git a/StdLib/LibC/Uefi/SysCalls.c b/StdLib/LibC/Uefi/SysCalls.c
+index 23b5984..1645a9c 100644
+--- a/StdLib/LibC/Uefi/SysCalls.c
++++ b/StdLib/LibC/Uefi/SysCalls.c
+@@ -43,6 +43,19 @@
+ 
+ /* EFI versions of BSD system calls used in stdio */
+ 
++BOOLEAN ValidateFD(int fd, int IsOpen);
++
++int fsync(int fd)
++{
++  struct __filedes *file;
++  if (!ValidateFD(fd, 1)) {
++    errno = EBADF;
++    return -1;
++  }
++  file = &gMD->fdarray[fd];
++  return file->f_ops->fo_flush(file);
++}
++
+ /*  Validate that fd refers to a valid file descriptor.
+     IsOpen is interpreted as follows:
+       - Positive  fd must be OPEN
+@@ -1349,30 +1362,34 @@ char
+ int
+ chdir (const char *path)
+ {
+-  CONST CHAR16 *Cwd;
+   EFI_STATUS   Status;
+   CHAR16       *UnicodePath;
++  UINTN        Length;
+ 
+   /* Old Shell does not support Set Current Dir. */
+   if(gEfiShellProtocol != NULL) {
+-    Cwd = ShellGetCurrentDir(NULL);
+-    if (Cwd != NULL) {
+-      /* We have shell support */
+-      UnicodePath = AllocatePool(((AsciiStrLen (path) + 1) * sizeof (CHAR16)));
+-      if (UnicodePath == NULL) {
+-        errno = ENOMEM;
+-        return -1;
++    /* A full Shell path also works when the Shell has no current mapping. */
++    Length = AsciiStrLen(path) + 1;
++    UnicodePath = AllocatePool(Length * sizeof(CHAR16));
++    if (UnicodePath == NULL) {
++      errno = ENOMEM;
++      return -1;
++    }
++    Status = AsciiStrToUnicodeStrS(path, UnicodePath, Length);
++    if (!EFI_ERROR(Status)) {
++      for (UINTN Index = 0; Index < Length; ++Index) {
++        if (UnicodePath[Index] == L'/') {
++          UnicodePath[Index] = L'\\';
++        }
+       }
+-      AsciiStrToUnicodeStrS (path, UnicodePath, UNICODE_STRING_MAX);
+       Status = gEfiShellProtocol->SetCurDir(NULL, UnicodePath);
+-      FreePool(UnicodePath);
+-      if (EFI_ERROR(Status)) {
+-        errno = ENOENT;
+-        return -1;
+-      } else {
+-        return 0;
+-      }
+     }
++    FreePool(UnicodePath);
++    if (EFI_ERROR(Status)) {
++      errno = ENOENT;
++      return -1;
++    }
++    return 0;
+   }
+   /* Add here for non-shell */
+   errno = EPERM;
