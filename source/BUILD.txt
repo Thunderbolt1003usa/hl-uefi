@@ -1,49 +1,20 @@
-Сборка Half-Life для UEFI Shell
+Сборка Half-Life для x64 UEFI Shell
 
-Расположите исходники рядом с каталогом source, в котором находится
-этот файл. Нужны Python 3.10+, MSVC x64 с MASM, CMake с Ninja и EDK2
-BaseTools, включая GenFw и NASM. Проверено с MSVC 14.51 и Python 3.13.
+Установите Visual Studio Build Tools с поддержкой C++ и x64 MASM, Git,
+CMake, Ninja, Python 3.10+ и NASM. Добавьте git, python, cmake, ninja
+и nasm в PATH. Распакуйте или клонируйте проект в короткий путь без
+пробелов, например C:\src\hl-uefi.
 
-  Каталог       Репозиторий                           Коммит
-  xash3d-fwgs   https://github.com/FWGS/xash3d-fwgs     364b08f1f654587df9f17bbc371607242894e2de
-  hlsdk-portable https://github.com/FWGS/hlsdk-portable b562490665c48d273f352d62228577cd003c4d92
-  edk2         https://github.com/tianocore/edk2       06376ff96a49c1a1779ea40bc84bd4318a2f18ff
-  edk2-libc    https://github.com/tianocore/edk2-libc  a0b0542bc280a10e123e0215aeef7182e7d7f2f3
+Откройте x64 Native Tools Command Prompt, перейдите в каталог с README.md
+и выполните:
 
-Инициализируйте подмодули указанных ревизий. Из каждого каталога
-выполните git apply с абсолютным путём к соответствующему файлу патча.
+  build.cmd
 
-  fwgs.patch            xash3d-fwgs
-  library-suffix.patch  xash3d-fwgs/3rdparty/library_suffix
-  miniutl.patch         xash3d-fwgs/3rdparty/mainui/miniutl
-  hlsdk.patch           hlsdk-portable
-  freevgui.patch        hlsdk-portable/freevgui
-  edk2-libc.patch       edk2-libc
+При первом запуске скрипт скачает закреплённые версии исходников,
+применит патчи, соберёт среду выполнения EDK II, движок и игровые модули.
+Версии и соответствие патчей каталогам перечислены в source/prepare.py.
+Эту же команду можно использовать для повторной сборки.
 
-Откройте x64 Native Tools Command Prompt. Перейдите в edk2, задайте
-PACKAGES_PATH абсолютным путём к edk2-libc, EDK_TOOLS_BIN — путём к
-BaseTools, NASM_PREFIX — путём к каталогу nasm.exe с обратной чертой
-на конце. Для тега EDK2 VS2022 задайте VS2022_PREFIX=%VCToolsInstallDir%.
-Запустите edksetup.bat, затем соберите вспомогательный модуль StdLib.
-
-  python BaseTools\Source\Python\build\build.py -p AppPkg/AppPkg.dsc -m AppPkg/Applications/Main/Main.inf -a X64 -b RELEASE -t VS2022
-
-Вернитесь в родительский каталог и выполните команды сборки. Путь
-MSVC передаётся до каталога, в котором расположены cl.exe и ml64.exe.
-
-  cmake -S source/native -B fwgs-uefi -G Ninja -DCMAKE_BUILD_TYPE=Release
-  cmake --build fwgs-uefi --clean-first
-  python source/native/link_native.py --msvc "%VCToolsInstallDir%bin\Hostx64\x64"
-
-Результат — fwgs-uefi/halflife.efi. CMake сохраняет список скомпилированных
-объектов. Компоновщик использует его и статические библиотеки StdLib.
-Для списка библиотек из другого каталога задайте --edk-main.
-
-Тест QEMU ожидает QEMU для Windows с qemu-img.exe, файлы OVMF
-edk2-x86_64-code.fd и edk2-i386-vars.fd в подкаталоге share рядом
-с QEMU и отдельный x64 UEFI Shell. Параметр --data указывает на каталог
-с папкой valve. Тест копирует данные на виртуальный USB-том и пишет
-результаты в source/test-runs. Тестовые читы включаются исключительно
-в тестовом сценарии --smoke.
-
-  python source/native/test_game.py --qemu путь-к-qemu.exe --shell путь-к-Shell.efi --data путь-к-Half-Life --stock --smoke
+Скопируйте fwgs-uefi\halflife.efi и каталог valve из своей копии Half-Life
+в папку halflife на FAT32-флешке. Инструкции по запуску из UEFI Shell и
+проверке игры в QEMU приведены в README.md в корне репозитория.

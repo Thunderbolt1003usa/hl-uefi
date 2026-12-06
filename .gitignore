@@ -1,0 +1,15 @@
+# Pinned upstream checkouts and generated builds
+/xash3d-fwgs/
+/hlsdk-portable/
+/edk2/
+/edk2-libc/
+/edk2-BaseTools-win32/
+/fwgs-uefi/
+/source/build/
+
+# Local game data, virtual disks and test captures
+/efi-game-data/
+/valve/
+/source/test-runs/
+*.efi
+__pycache__/

@@ -1,4 +1,5 @@
 #include "firmware.h"
+#include <string.h>
 
 #define WIDTH 800
 #define HEIGHT 600
@@ -10,6 +11,15 @@ int _fltused = 0;
 
 // The absolute function pointer gives the PE image a DIR64 relocation entry.
 static EFI_STATUS (*volatile InitializeAtLoadAddress)(EFI_HANDLE, EFI_SYSTEM_TABLE *) = FwInitialize;
+
+// The standalone probe links without libc. The HID parser uses memset.
+static EFI_BOOT_SERVICES *ProbeBoot;
+#pragma function(memset)
+void *memset(void *destination, int value, size_t length)
+{
+    ProbeBoot->SetMem(destination, length, (UINT8)value);
+    return destination;
+}
 
 static VOID CheckMap(VOID)
 {
@@ -54,11 +64,13 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
 {
     EFI_BOOT_SERVICES *boot = system->BootServices;
     EFI_EVENT timer = NULL;
-    EFI_STATUS status = InitializeAtLoadAddress(image, system);
+    EFI_STATUS status;
     EFI_STATUS inputStatus;
     UINT8 buttons = 0;
     BOOLEAN quit = FALSE;
 
+    ProbeBoot = boot;
+    status = InitializeAtLoadAddress(image, system);
     if (EFI_ERROR(status)) {
         FwPause(3000000);
         FwShutdown();
@@ -73,7 +85,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *system)
     if (EFI_ERROR(status)) {
         FwMessage(L"Could not draw the GOP test pattern.\r\n");
     }
-    inputStatus = FwInputStart(FALSE);
+    inputStatus = FwInputStart(FALSE, FALSE);
     if (EFI_ERROR(inputStatus)) {
         FwMessage(L"Some input devices are unavailable. See the log.\r\n");
     }

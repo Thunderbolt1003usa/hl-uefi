@@ -1,0 +1,3 @@
+# The EDK II diff contains CRLF context from the pinned upstream files.
+*.patch -text
+*.cmd text eol=crlf
