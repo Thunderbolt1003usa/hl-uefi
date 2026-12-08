@@ -31,6 +31,11 @@ jobs:
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
           call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           call build.cmd
+      - name: Upload halflife.efi
+        uses: actions/upload-artifact@v4
+        with:
+          name: halflife-efi
+          path: fwgs-uefi/halflife.efi
       - name: Build the firmware diagnostic
         shell: pwsh
         run: ./source/build-probe.ps1
